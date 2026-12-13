@@ -1,0 +1,952 @@
+---
+title: "87136  -   GY476  -    Summative"
+date: "December 2026"
+output:
+  html_document:
+    toc: true
+    toc_float:
+      collapsed: false
+      smooth_scroll: false
+    toc_depth: 2
+  pdf_document:
+    toc: true
+    toc_depth: '2'
+---
+
+# Set-up
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+
+
+## Install all relevant packages
+
+```{r install, message = FALSE, warning = FALSE}
+
+if(!require("tidycensus")) install.packages("tidycensus")
+if(!require("tigris")) install.packages("tigris")  
+if(!require("ggplot2")) install.packages("ggplot2") 
+if(!require("sf")) install.packages("sf")
+if(!require("tmap")) install.packages("tmap")
+if(!require("tidyverse")) install.packages("tidyverse")
+if(!require("dplyr")) install.packages("dplyr")
+if(!require("maptiles")) install.packages("maptiles")
+if(!require("spdep")) install.packages("spdep")
+```
+###Libraries
+```{r libraries , include=FALSE}
+library(maptiles)
+library(ggplot2)
+library(sf)
+library(dplyr)
+library(tmap)
+library(tigris)
+library(tidyverse)
+library(tidycensus)
+options(tigris_use_cache = TRUE) # caches the tract boundaries so they aren’t downloaded again every time
+```
+
+
+# Tidycensus
+
+[Tidycensus](https://walker-data.com/tidycensus/) is an R package that allows users to interface with a select number of the US Census Bureau's data APIs and return tidyverse-ready data frames, optionally with simple feature geometry included.
+
+Make sure you are running a recent version of tidycensus, as older versions do not know about the 2024 data release. If the calls below fail, run `install.packages("tidycensus")` and restart R.
+
+The first step to start working with Tidycensus is to request a Census API key.
+(1) You should request an API key here: http://api.census.gov/data/key_signup.html
+(2) Then, you should run the code chunk below with the census_api_key() function ONCE. Make sure to substitute the XXXXXX string for your own Census API key.
+(3) You will be prompted to restart your R session. Do it, and then you can comment out the line with the census_api_key().
+
+
+```{r tidycensus, include=FALSE}
+#census_api_key("xxxxxxxxxxxxxxxxxxxxxxxx", install = TRUE) # Substitute the XXXXXX string for your own Census API key
+#Sys.getenv("CENSUS_API_KEY") (run in console not in Rmd)
+```
+
+```{r }
+#readRenviron("~/.Renviron")
+```
+
+
+## Path to data folder
+```{r path, include = FALSE}
+path_to_folder <- "C:/Users/xxxxx/OneDrive - London School of Economics/87136_GY476/GY476 - GIS Data"
+```
+#Part A:
+
+
+New York City spans five counties:
+
+| Borough | County | FIPS |
+|---|---|---|
+| Bronx | Bronx | 36005 |
+| Brooklyn | Kings | 36047 |
+| Manhattan | New York | 36061 |
+| Queens | Queens | 36081 |
+| Staten Island | Richmond | 36085 |
+
+# NYC's five counties: Bronx, Kings (Brooklyn), New York (Manhattan),
+# Queens and Richmond (Staten Island)
+
+```{r nyc counties var}
+nyc_counties <- c("005", "047", "061", "081", "085")
+```
+
+```{r load  vars}
+view_vars <- load_variables(2024, "acs5", cache = TRUE)
+
+view_vars_filter <- view_vars %>%
+  filter(geography %in% c("tract")) %>%
+  select(name, concept, universe)
+
+#View(view_vars_filter)
+```
+
+#Browse the housing tables (subject 26) for tracts or lower ----------------
+
+```{r housing talbes inspection}
+housing_tables <- view_vars %>%
+  filter(str_detect(name, "^B25\\d{3}_001$"),
+         geography %in% c("tract", "block group")) %>%
+  select(name, concept, universe)
+
+#view(housing_tables)
+```
+
+Then isolate the vars of interest. 
+
+```{r vars to include either part a or part b}
+tables_wanted <- c(
+  # The seven tables in the Moodle extract
+  "B19013",  # median household income
+  "B02001",  # race
+  "B23006",  # educational attainment by employment status, ages 25-64
+  "B27001",  # health insurance coverage by sex by age
+  "B08301",  # means of transportation to work
+  "B09019",  # household type (including living alone) by relationship
+  "B17001",  # poverty status by sex by age
+  # Tables picked from the concept column
+  "B15012",  # total fields of bachelor's degrees reported
+  "B08303",  # travel time to work
+  "B19301",  # per capita income
+  "B19083",  # Gini index of income inequality
+  "B09021",  # living arrangements of adults 18 years and over by age
+  # The two tables behind the full-time, year-round share 
+  "C24010",  # sex by occupation: civilian employed 16+
+  "C24020",  # sex by occupation: full-time, year-round civilian employed 16+
+  # Starter set of housing tables: edit after browsing step 2
+  "B25001",  # housing units
+  "B25003",  # tenure (owner- vs renter-occupied)
+  "B25004",  # vacancy status
+  "B25064",  # median gross rent
+  "B25115"   # Housing by family.
+)
+```
+
+#Check the tables before downloading --------------------------------------
+
+```{r  check before downlaod}
+vars_wanted <- view_vars %>%
+  mutate(table = gsub("_\\d{3}$", "", name)) %>%   # B19013_001 -> B19013
+  filter(table %in% tables_wanted)
+
+# One row per table: read the concepts to confirm each ID is in the table.
+table_check <- count(vars_wanted, table, concept, geography, universe)
+View(table_check)
+
+# IDs that matched nothing (a typo?): should print character(0)
+setdiff(tables_wanted, vars_wanted$table)
+
+# Keep variables published for tracts, then list the tables that dropped out
+vars_tract <- filter(vars_wanted, geography %in% c("tract", "block group"))
+setdiff(tables_wanted, vars_tract$table)
+```
+
+So in every call you should use `state = "NY"` and pass all five county codes at once:
+
+```{r nyc get call}
+nyc <- get_acs(
+  state = "NY",
+  county = nyc_counties,
+  geography = "tract",
+  variables = vars_tract$name,
+  output = "wide",
+  geometry = TRUE,
+  year = 2024
+)
+```
+```{r double check wide output}
+nrow(nyc) #should return 2,327
+```
+  
+```{r additional check}
+# Confirm the lines used below: 001 Total, 002 Male, 038 Female in both tables
+filter(view_vars, name %in% c("C24010_001", "C24010_002", "C24010_038",
+                             "C24020_001", "C24020_002", "C24020_038"))
+
+c("C24010_001E", "C24010_002E", "C24010_038E",
+  "C24020_001E", "C24020_002E", "C24020_038E") %in% names(nyc)
+# Share of employed residents (16+) who worked full-time, year-round in the
+# past 12 months. Tracts with no employed residents give NaN.
+# (If  showed C24010 or C24020 dropping out, remove the mutate() lines.)
+```
+
+#Basemap setup: 
+
+
+```{r}
+packageVersion("maptiles")
+```
+```{r basemap}
+nyc_outline <- read_sf(file.path(path_to_folder, "NYC", "NYC_geometry.gpkg")) %>%
+  st_transform(32118) %>%
+  st_union()
+
+esri_dark <- create_provider(
+  name = "esri_dark_gray",
+  url = "https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}.jpg",
+  citation = "Tiles © Esri; sources: Esri, HERE, Garmin, © OpenStreetMap contributors"
+)
+
+dark_tiles <- get_tiles(st_buffer(nyc_outline, 2000), provider = esri_dark,
+                        zoom = 12, crop = TRUE)
+tile_credit <- get_credit(esri_dark)
+
+# Turn the picture into a ggplot layer called dark_base
+m <- terra::as.array(dark_tiles)          # the picture as numbers: rows x columns x 3 colours
+m[is.na(m)] <- 0                          # any empty corners become black
+lift <- 0.2                     # 0 = original, 1 = white
+m <- m + (255 - m) * lift        # every pixel 25% of the way to white
+tile_cols <- matrix(rgb(m[, , 1], m[, , 2], m[, , 3], maxColorValue = 255),
+                    nrow = dim(m)[1])     # one colour code per pixel
+dark_base <- annotation_raster(tile_cols,
+                               xmin = terra::xmin(dark_tiles), xmax = terra::xmax(dark_tiles),
+                               ymin = terra::ymin(dark_tiles), ymax = terra::ymax(dark_tiles))
+```
+
+#Figure 1 
+
+```{r airbnb-load, message = FALSE}
+# Inside Airbnb, New York City. 
+listings_raw <- read_csv(file.path(path_to_folder, "NYC", "listings.csv"))
+nyc_neigh    <- read_sf(file.path(path_to_folder, "NYC", "neighbourhoods.geojson"))
+class(listings_raw$price)
+listings <- listings_raw %>%
+  select(-host_name, -name) %>%      # personal data, not needed
+  mutate(price = parse_number(as.character(price)))   # works for 150 or "$1,200.00"
+```
+
+```{r airbnb-prep}
+crs_nyc <- "EPSG:32118"   
+
+listings_sf <- listings %>%
+  st_as_sf(coords = c("longitude", "latitude"), crs = 4326, remove = FALSE) %>%
+  st_transform(crs_nyc)
+
+nyc_neigh <- st_transform(nyc_neigh, crs_nyc)
+```
+
+```{r airbnb-explore}
+# Not shown in the report:
+nrow(listings)                                       # listings in the snapshot
+count(listings, neighbourhood_group)                 # listings by borough
+count(listings, room_type)                           # room-type mix
+
+# Price: how much is missing, and how skewed is the rest?
+mean(is.na(listings$price))                          # share with no price
+quantile(listings$price, c(0.01, 0.25, 0.5, 0.75, 0.95, 0.99), na.rm = TRUE)
+
+# Minimum stay
+mean(listings$minimum_nights >= 30, na.rm = TRUE)    # share requiring stays of 30+ nights
+count(listings, short_stay = minimum_nights < 30, room_type)
+
+# Activity, hosts and licences
+mean(listings$number_of_reviews_ltm > 0, na.rm = TRUE)           # reviewed in the last 12 months
+mean(listings$calculated_host_listings_count > 1, na.rm = TRUE)  # hosts with several listings
+head(count(listings, license, sort = TRUE), 10)                  # most common licence entries
+
+sum(duplicated(listings$id))        # should be 0: one row per listing
+summary(listings$availability_365)  # days bookable in the next year
+
+length(unique(listings$license))
+length(unique(listings$room_type))
+
+# Quick look: every listing over the neighbourhood boundaries
+ggplot() +
+  geom_sf(data = nyc_neigh, fill = NA, colour = "grey60", linewidth = 0.2) +
+  geom_sf(data = listings_sf, size = 0.1, alpha = 0.2) +
+  theme_minimal()
+```
+
+```{r fig1-status, include = FALSE}
+# Classify each listing by stay length and licence entry.
+# Based only on what each listing declares: minimum stay and licence entry.
+listings_sf <- listings_sf %>%
+  mutate(
+    stay = ifelse(minimum_nights < 30, "Under 30 nights", "30+ nights"),
+    license_status = case_when(
+      is.na(license)                                           ~ "None",
+      str_detect(license, "^OSE-STRREG")                       ~ "Registered",
+      str_detect(license, regex("exempt", ignore_case = TRUE)) ~ "Exempt",
+      TRUE                                                     ~ "Other entry"),
+        status = case_when(
+      stay == "30+ nights"                                           ~ "Not a short-term rental",
+      license_status == "Registered" & room_type != "Entire home/apt" ~ "Registered room",
+      license_status == "Registered"                                 ~ "Registered entire home",
+      license_status == "Exempt" & room_type == "Hotel room"         ~ "Hotel (Class B exempt)",
+      license_status == "Exempt"                                     ~ "Exemption claimed, not a hotel",
+      TRUE                                                           ~ "No registration number"),
+    compliant = status %in% c("Not a short-term rental", "Registered room",
+                              "Hotel (Class B exempt)"))
+
+# Borough outlines for the background (dissolves the neighbourhoods)
+nyc_boroughs <- nyc_neigh %>%
+  st_make_valid() %>%
+  group_by(neighbourhood_group) %>%
+  summarise()
+```
+
+```{r add neigbourhood labels}
+
+boroughs_a <- nyc_neigh %>%
+  st_make_valid() %>%                              # fixes any small geometry errors before dissolving
+  group_by(borough = neighbourhood_group) %>%
+  summarise()                                      # merges neighbourhoods into the five boroughs
+```
+
+```{r fig1-status-check}
+count(st_drop_geometry(listings_sf), status)              # listings in each group
+count(st_drop_geometry(listings_sf), status, room_type)   # ... and by room type
+share_compliant <- mean(listings_sf$compliant)            # quote
+```
+
+```{r fig1-shares}
+min_listings <- 10   # neighbourhoods with fewer listings are left grey: 
+
+# All listings, split by whether the listing shows a registration number or an exemption
+listings_sf <- listings_sf %>%
+  mutate(admin = ifelse(license_status %in% c("Registered", "Exempt"),
+                        "Registration number or exemption", "No number or exemption"))
+
+# Each neighbourhood's share of all its listings showing one or the other
+nb_shares <- listings_sf %>%
+  st_drop_geometry() %>%
+  group_by(neighbourhood_group, neighbourhood) %>%
+  summarise(n_listings = n(),
+            share_admin = mean(admin == "Registration number or exemption"),
+            .groups = "drop")
+
+nyc_neigh_shares <- nyc_neigh %>%
+  left_join(nb_shares, by = c("neighbourhood_group", "neighbourhood")) %>%
+  mutate(share_admin = ifelse(n_listings >= min_listings, share_admin, NA))
+
+# Checks: unmatched neighbourhoods (should be 0), and the spread of shares for choosing breaks
+nrow(anti_join(nb_shares, st_drop_geometry(nyc_neigh),
+               by = c("neighbourhood_group", "neighbourhood")))
+summary(nyc_neigh_shares$share_admin)
+```
+
+```{r fig1, echo = FALSE, fig.width = 11, fig.height = 6.5}
+share_breaks <- c(0.08, 0.16, 0.22 )   # class breaks: check summary() above, by #quartiles.
+
+fig1_points <- listings_sf %>%
+  mutate(panel = "A. All listings by licence entry") %>%
+  arrange(admin == "Registration number or exemption")   # drawn last, so they sit on top
+
+fig1_shares <- mutate(nyc_neigh_shares,
+                      panel = "B. Share of listings with a registration number or exemption")
+
+borough_labels_A <- mutate(boroughs_a, panel = "A. All listings by licence entry")
+# Layers without a panel column (the boroughs) appear in both panels
+ggplot() +
+  dark_base + 
+  geom_sf(data = nyc_boroughs, fill = "grey94", colour = NA, alpha = 0) +
+  geom_sf(data = fig1_shares, aes(fill = share_admin), colour = "white", linewidth = 0.15) +
+  geom_sf(data = fig1_points, aes(colour = admin), size = 0.1, alpha = 0.8) +
+  geom_sf(data = nyc_boroughs, fill = NA, colour = "grey45", linewidth = 0.3) +   geom_sf(data = boroughs_a, fill = NA, colour = "white", linewidth = 0.3) +   # optional outlines
+  geom_sf_text(data = borough_labels_A, aes(label = borough),
+               colour = "white", size = 3.5, fontface = "bold") +
+  facet_wrap(~ panel) + 
+  scale_colour_manual(values = c("Registration number or exemption" = "#0072B2",
+                                 "No number or exemption"           = "green3"),
+                      breaks = c("Registration number or exemption", "No number or exemption"),
+                      name = "Licence entry") +
+  scale_fill_fermenter(palette = "Blues", direction = 1, breaks = share_breaks,
+                       limits = c(0, 1), labels = scales::percent,
+                       na.value = "grey85", name = "Share") +
+  guides(colour = guide_legend(order = 1, override.aes = list(size = 3, alpha = 1)),
+         fill   = guide_coloursteps(order = 2, show.limits = TRUE)) +
+  labs(caption = paste0("Panel B: Grey neighbourhoods have fewer than ", min_listings, " listings.\n",
+                        "Data: Inside Airbnb, New York City, September 2026 snapshot. ",
+                        "Listing locations are approximate.", tile_credit)) +
+  theme_void(base_size = 11) +
+  theme(strip.text       = element_text(face = "bold", size = 12, hjust = 0,
+                                        margin = margin(b = 6)),
+        panel.spacing    = unit(2, "lines"),
+        legend.position  = "bottom",
+        legend.key.width = unit(1, "cm"),
+        plot.caption     = element_text(colour = "grey35", hjust = 0, margin = margin(t = 10)),
+        plot.background  = element_rect(fill = "white", colour = NA),
+        plot.margin      = margin(10, 10, 10, 10))
+```
+
+```{r tables}
+# Top 10 by share, ignoring neighbourhoods too small to give a reliable share
+nb_shares %>%
+  filter(n_listings >= min_listings) %>%
+  arrange(desc(share_admin)) %>%
+  head(10)
+
+# Top 10 by number of listings with a registration number or exemption
+nb_shares %>%
+  mutate(n_admin = round(share_admin * n_listings)) %>%
+  arrange(desc(n_admin)) %>%
+  head(10)
+```
+#Figure 2 
+
+```{r mutating to keep only estimates}
+nyc <- nyc %>%
+  select(-matches("_\\d{3}M$"))   # drop margins of error
+```
+
+
+```{r fig2-data, message = FALSE}
+min_employed <- 100   # tracts with fewer employed residents in a group are left grey
+
+# Share of employed residents (16+) who worked full-time, year-round in the past 12 months,
+# overall and by sex: C24020 (full-time, year-round) over C24010 (all civilian employed)
+nyc_fig2 <- nyc %>%
+  select(GEOID, C24010_001E, C24010_002E, C24010_038E,
+                C24020_001E, C24020_002E, C24020_038E) %>%
+  st_transform(crs_nyc) %>%
+  st_make_valid() %>%
+  erase_water() %>%                      # trims rivers and bays from the tracts (tigris)
+  filter(!st_is_empty(.)) %>%            # drops tracts that were entirely water
+  mutate(ftyr_share        = ifelse(C24010_001E >= min_employed, C24020_001E / C24010_001E, NA),
+         ftyr_share_male   = ifelse(C24010_002E >= min_employed, C24020_002E / C24010_002E, NA),
+         ftyr_share_female = ifelse(C24010_038E >= min_employed, C24020_038E / C24010_038E, NA),
+         ftyr_gap          = ftyr_share_male - ftyr_share_female)   # men minus women
+
+# Borough outlines built from the tracts themselves, so the edges line up exactly
+fig2_boroughs <- nyc_fig2 %>%
+  group_by(county = substr(GEOID, 3, 5)) %>%
+  summarise()
+```
+
+```{r fig2-explore, include = FALSE}
+# Spread of each measure (for choosing class breaks); NA's = tracts left grey
+summary(select(st_drop_geometry(nyc_fig2), starts_with("ftyr")))
+
+# Medians by county (005 Bronx, 047 Brooklyn, 061 Manhattan, 081 Queens, 085 Staten Island)
+st_drop_geometry(nyc_fig2) %>%
+  group_by(county = substr(GEOID, 3, 5)) %>%
+  summarise(across(c(ftyr_share, ftyr_share_female, ftyr_share_male),
+                   ~ median(.x, na.rm = TRUE)))
+```
+
+```{r fig2, echo = FALSE, fig.width = 11, fig.height = 6.5}
+# What to map: women and men side by side, on one shared scale
+fig2_data <- bind_rows(
+  mutate(nyc_fig2, panel = "A. Women", value = ftyr_share_female),
+  mutate(nyc_fig2, panel = "B. Men",   value = ftyr_share_male))
+# For one map of all employed residents instead, use this line (and set fig.width = 7):
+# fig2_data <- mutate(nyc_fig2, panel = "All employed residents", value = ftyr_share)
+
+# Quintile breaks from the values mapped:
+fig2_breaks <- unique(round(quantile(fig2_data$value, c(0.2, 0.4, 0.6, 0.8), na.rm = TRUE), 2))
+
+ggplot() +
+  dark_base +
+  geom_sf(data = fig2_data, aes(fill = value), colour = NA) +
+  geom_sf_text(data = boroughs_a, aes(label = borough),
+               colour = "black", size = 3.5, fontface = "bold") +
+  facet_wrap(~ panel) +
+  coord_sf(expand = FALSE) +
+  scale_fill_fermenter(palette = "YlOrBr", direction = 1, breaks = fig2_breaks,
+                       limits = c(0, 1), labels = scales::percent,
+                       na.value = "grey50", name = "Share working full-time, year-round") +
+  guides(fill = guide_coloursteps(show.limits = TRUE)) +
+  labs(caption = paste0("Employed residents aged 16 and over who worked 35+ hours a week for 50+ weeks ",
+                        "in the past 12 months. Grey tracts: fewer than ", min_employed,
+                        " employed residents in the group shown.\n",
+                        "Data: U.S. Census Bureau, American Community Survey 2020-2024 5-year estimates, ",
+                        "tables C24010 and C24020.\nBasemap: ", tile_credit)) +
+  theme_void(base_size = 11) +
+  theme(strip.text       = element_text(face = "bold", size = 12, hjust = 0,
+                                        margin = margin(b = 6)),
+        panel.spacing    = unit(2, "lines"),
+        legend.position  = "bottom",
+        legend.key.width = unit(1.5, "cm"),
+        plot.caption     = element_text(colour = "grey35", hjust = 0, margin = margin(t = 10)),
+        plot.background  = element_rect(fill = "white", colour = NA),
+        plot.margin      = margin(10, 10, 10, 10))
+```
+
+
+```{r ftyr-gap-table, echo = FALSE}
+# Give each tract the Inside Airbnb neighbourhood that contains its interior point,
+# then add up the counts per neighbourhood before dividing (the same rule as the Figure 1 tables)
+nb_gap <- st_point_on_surface(nyc_fig2) %>%
+  st_join(select(nyc_neigh, Borough = neighbourhood_group, Neighbourhood = neighbourhood)) %>%
+  st_drop_geometry() %>%
+  filter(!is.na(Neighbourhood)) %>%
+  group_by(Borough, Neighbourhood) %>%
+  summarise(women = sum(C24010_038E), men = sum(C24010_002E),
+            women_share = sum(C24020_038E) / women,
+            men_share   = sum(C24020_002E) / men,
+            .groups = "drop") %>%
+  filter(women >= min_employed, men >= min_employed) %>%   # same threshold as Figure 2
+  transmute(Borough, Neighbourhood,
+            `Employed women` = women, `Employed men` = men,
+            `Women (%)` = round(100 * women_share, 1),
+            `Men (%)`   = round(100 * men_share, 1),
+            `Gap (pp)`  = round(100 * (men_share - women_share), 1)) %>%
+  slice_max(`Gap (pp)`, n = 10, with_ties = FALSE)   # slice_min() for where women are ahead
+
+knitr::kable(nb_gap)
+```
+
+#Figure 3
+
+Question 3 uses `nyc_fig2` (Figure 2), `listings_sf` with its `admin` column (Figure 1) and `nyc_boroughs` (Figure 1). 
+
+```{r fig3-packages, message = FALSE}
+library(spdep)   # spatial weights and lags (Week 7)
+```
+
+```{r fig3-context}
+# 1. Tracts that have a full-time, year-round share (from Figure 2)
+fig3_tracts <- filter(nyc_fig2, !is.na(ftyr_share))
+
+# 2. Spatial weights (Week 7): tracts sharing a border or corner are neighbours (queen contiguity),
+#    and each neighbour gets an equal weight (row-standardised, style = "W")
+nb <- poly2nb(fig3_tracts, queen = TRUE)
+lw <- nb2listw(nb, style = "W", zero.policy = TRUE)
+
+# 3. Spatial lag: the average share across each tract's neighbouring tracts
+fig3_tracts$ftyr_lag <- lag.listw(lw, fig3_tracts$ftyr_share, zero.policy = TRUE)
+fig3_tracts$ftyr_lag[card(nb) == 0] <- NA   # tracts with no neighbours get no value, not zero
+
+# 4. Spatial join (Week 4): each listing takes the value of the tract it sits in
+fig3_listings <- st_join(listings_sf, select(fig3_tracts, ftyr_lag))
+```
+
+```{r fig3-compare-between}
+# Employment context of each group of listings
+fig3_listings %>%
+  st_drop_geometry() %>%
+  filter(!is.na(ftyr_lag)) %>%
+  group_by(admin) %>%
+  summarise(listings       = n(),
+            lower_quartile = round(100 * quantile(ftyr_lag, 0.25), 1),
+            median         = round(100 * median(ftyr_lag), 1),
+            upper_quartile = round(100 * quantile(ftyr_lag, 0.75), 1))
+
+sum(card(nb) == 0)   # tracts with no neighbours (left grey on the map)
+```
+```{r compare-within}
+fig3_listings %>%
+  st_drop_geometry() %>%
+  filter(!is.na(ftyr_lag)) %>%
+  group_by(neighbourhood_group, admin) %>%      
+  summarise(listings = n(), median = round(100 * median(ftyr_lag), 1), .groups = "drop")
+```
+
+
+```{r fig3, echo = FALSE, fig.width = 11, fig.height = 6.5}
+# Quintile breaks of the lagged share:
+fig3_breaks <- unique(round(quantile(fig3_tracts$ftyr_lag, c(0.2, 0.4, 0.6, 0.8), na.rm = TRUE), 2))
+
+fig3_points <- fig3_listings %>%
+  mutate(panel = ifelse(admin == "Registration number or exemption",
+                        "A. Listings with a registration number or exemption",
+                        "B. Listings with no number or exemption"))
+
+# Layers without a panel column (tracts and boroughs) appear in both panels
+ggplot() +
+  dark_base +
+  geom_sf(data = nyc_fig2, fill = "grey50", colour = NA) +                 # grey for tracts with no value
+  geom_sf(data = fig3_tracts, aes(fill = ftyr_lag), colour = NA) +
+  geom_sf(data = nyc_boroughs, fill = NA, colour = "grey30", linewidth = 0.3) +
+  geom_sf(data = fig3_points, aes(colour = admin), size = 0.1, alpha = 0.35) +
+  geom_sf_text(data = boroughs_a, aes(label = borough),
+               colour = "black", size = 3.5, fontface = "bold") +
+  facet_wrap(~ panel) +
+  coord_sf(expand = FALSE) +
+  scale_fill_fermenter(palette = "YlOrBr", direction = 1, breaks = fig3_breaks,
+                       limits = c(0, 1), labels = scales::percent, na.value = "grey50",
+                       name = "Neighbouring tracts' full-time, year-round share") +
+  scale_colour_manual(values = c("Registration number or exemption" = "#0072B2",
+                                 "No number or exemption"           = "green4"),
+                      guide = "none") +
+  guides(fill = guide_coloursteps(show.limits = TRUE)) +
+  labs(caption = paste0(
+    "Background: average share of employed residents aged 16 and over who worked full-time, year-round, across each\n",
+    "tract's neighbouring tracts (queen contiguity, equal weights). Grey: no value. Points: Airbnb listings (locations approximate).\n",
+    "Data: U.S. Census Bureau, American Community Survey 2020-2024 (C24010, C24020); Inside Airbnb, New York City, September 2026.\n",
+    "Basemap: ", tile_credit)) +
+  theme_void(base_size = 11) +
+  theme(strip.text       = element_text(face = "bold", size = 12, hjust = 0,
+                                        margin = margin(b = 6)),
+        panel.spacing    = unit(2, "lines"),
+        legend.position  = "bottom",
+        legend.key.width = unit(1.5, "cm"),
+        plot.caption     = element_text(colour = "grey35", hjust = 0, margin = margin(t = 10)),
+        plot.background  = element_rect(fill = "white", colour = NA),
+        plot.margin      = margin(10, 10, 10, 10))
+```
+
+
+```{r}
+# How closely each tract's share resembles its neighbours' average (positive = similar values cluster)
+cor(fig3_tracts$ftyr_share, fig3_tracts$ftyr_lag, use = "complete.obs")
+
+# Formal test: Moran's I 
+moran.test(fig3_tracts$ftyr_share, lw, zero.policy = TRUE)
+```
+#candidate code: 87136
+
+#Part B 
+
+```{r partb-setup, message = FALSE, warning = FALSE}
+
+if(!require("patchwork")) install.packages("patchwork")
+if(!require("terra")) install.packages("terra")
+if(!require("exactextractr")) install.packages("exactextractr")
+library(patchwork)       # puts plots side by side (Week 10)
+library(terra)           # rasters (Weeks 4 and 10)
+library(exactextractr)   # zonal statistics (Week 4)
+
+crs_nyc        <- 32118                                    # project CRS, as in Part A
+nyc_folder     <- file.path(path_to_folder, "NYC")         # NYC_geometry.gpkg and the three park files
+landsat_folder <- file.path(path_to_folder, "Landsat_NYC") # the seven SR_B band files
+access_dist    <- 800   # metres, about a 10-minute walk
+min_homes      <- 100   # tracts with fewer occupied homes get no renter share: 
+
+# Base geometry: NYC_geometry.gpkg dissolved into one outline of the city
+nyc_base <- read_sf(file.path(nyc_folder, "NYC_geometry.gpkg")) %>%
+  st_transform(crs_nyc) %>%
+  st_make_valid() %>%
+  st_union()
+
+# Borough outlines from the tracts (GEOID characters 3-5 are the county), trimmed to the base, with names
+borough_names <- c("005" = "Bronx", "047" = "Brooklyn", "061" = "Manhattan",
+                   "081" = "Queens", "085" = "Staten Island")
+boroughs <- nyc %>%
+  st_transform(crs_nyc) %>%
+  st_make_valid() %>%
+  group_by(county = substr(GEOID, 3, 5)) %>%
+  summarise() %>%
+  st_intersection(nyc_base) %>%
+  st_collection_extract("POLYGON") %>%
+  group_by(county) %>%
+  summarise() %>%
+  mutate(borough = borough_names[county])
+borough_labels <- st_point_on_surface(boroughs)   # one label position inside each borough
+```
+
+```{r partb-parks, message = FALSE, warning = FALSE}
+# The three OSM files, found by name (only the polygon file starts with a capital L)
+poly_file  <- list.files(nyc_folder, pattern = "^Leisure_park.*\\.gpkg$", full.names = TRUE)
+dots_file  <- list.files(nyc_folder, pattern = "blackdots.*\\.gpkg$",     full.names = TRUE)
+lines_file <- list.files(nyc_folder, pattern = "_lines.*\\.gpkg$",        full.names = TRUE)
+stopifnot(length(poly_file) == 1, length(dots_file) == 1, length(lines_file) == 1)   # one of each
+
+# Polygons: the real park areas. Re-project from Web Mercator, drop private gardens if tagged,
+# dissolve overlaps so nothing is counted twice, and keep the part inside NYC
+polys_raw  <- read_sf(poly_file)
+n_poly_raw <- nrow(polys_raw)
+if ("access" %in% names(polys_raw)) {
+  polys_raw <- filter(polys_raw, is.na(access) | !access %in% c("private", "no"))
+}
+parks_poly <- polys_raw %>%
+  st_transform(crs_nyc) %>%
+  st_make_valid() %>%
+  st_collection_extract("POLYGON") %>%
+  st_union() %>%
+  st_intersection(nyc_base) %>%
+  st_collection_extract("POLYGON") %>%
+  st_cast("POLYGON") %>%
+  st_sf()
+
+# Points and lines: keep only those inside NYC that don't touch a park polygon (the rest are duplicates)
+dots_raw    <- st_transform(read_sf(dots_file),  crs_nyc)
+lines_raw   <- st_transform(read_sf(lines_file), crs_nyc)
+parks_dots  <- dots_raw  %>% st_filter(nyc_base) %>% filter(lengths(st_intersects(., parks_poly)) == 0)
+parks_lines <- lines_raw %>% st_filter(nyc_base) %>% filter(lengths(st_intersects(., parks_poly)) == 0)
+```
+
+```{r partb-tracts, message = FALSE, warning = FALSE}
+# Renter share: renter-occupied homes over all occupied homes (B25003 lines 003 and 001)
+partb_tracts <- nyc %>%
+  transmute(GEOID,
+            renter_pct = ifelse(B25003_001E >= min_homes, 100 * B25003_003E / B25003_001E, NA)) %>%
+  st_transform(crs_nyc) %>%
+  st_make_valid() %>%
+  st_intersection(nyc_base) %>%
+  st_collection_extract("POLYGON")
+
+# Public green: park area within access_dist of each tract's interior point, in hectares
+circles   <- st_buffer(st_point_on_surface(select(partb_tracts, GEOID)), access_dist)
+park_near <- st_intersection(circles, parks_poly) %>%
+  mutate(ha = as.numeric(st_area(.)) / 10000) %>%
+  st_drop_geometry() %>%
+  group_by(GEOID) %>%
+  summarise(park_ha = sum(ha))
+
+partb_tracts <- partb_tracts %>%
+  left_join(park_near, by = "GEOID") %>%
+  mutate(park_ha = coalesce(park_ha, 0))   # no park within reach = 0 ha
+```
+
+```{r partb-landsat, message = FALSE, warning = FALSE}
+# Landsat vegetation (Week 10 steps)
+tifs  <- list.files(landsat_folder, pattern = "_SR_B[1-7]\\.tif$", ignore.case = TRUE, full.names = TRUE)
+image <- rast(tifs)
+names(image) <- paste0("band", 1:7)
+
+# Crop and mask to the base, moving the boundary to the raster's CRS so pixels aren't resampled
+base_r <- vect(st_transform(nyc_base, st_crs(image)))
+image  <- image %>% crop(base_r) %>% mask(base_r)
+image  <- ifel(image == 0, NA, image * 0.0000275 - 0.2)   # scaled values to surface reflectance
+
+# NDVI, used to identify the vegetation cluster
+ndvi <- (image$band5 - image$band4) / (image$band5 + image$band4)
+ndvi <- ifel(ndvi < -1 | ndvi > 1, NA, ndvi)
+
+# Unsupervised classification (k-means); the vegetation cluster has the highest mean NDVI
+k <- 3   # number of clusters: (Week 10 Task 8)
+ndbi  <- (image$band6 - image$band5) / (image$band6 + image$band5)   # built-up index (Zha et al., 2003)
+ndbi <- ifel(ndbi < -1 | ndbi > 1, NA, ndbi)
+stack <- c(image, ndvi, ndbi) 
+
+# 7 bands + 2 indices
+pixel_values <- values(stack)
+valid <- which(complete.cases(pixel_values))
+
+set.seed(2024)
+clusters <- kmeans(pixel_values[valid, ], centers = k, iter.max = 300, algorithm = "MacQueen")
+
+landcover <- image[[1]] * NA
+landcover[valid] <- clusters$cluster
+cluster_ndvi <- tapply(values(ndvi)[valid], clusters$cluster, mean, na.rm = TRUE)
+green <- ifel(landcover == as.numeric(names(which.max(cluster_ndvi))), 1, 0)   # 1 = vegetation
+green_strict <- ifel(green == 1 & ndvi >= 0.3, 1, 0)   # vegetation only where cluster and NDVI agree
+# Split vegetation into public (inside OSM parks) and other (gardens, street trees, yards)
+water_id     <- as.numeric(names(which.min(cluster_ndvi)))   # the cluster with the lowest NDVI (water)
+green_strict <- ifel(landcover == water_id, NA, green_strict) # water no longer counts as land
+green_nowater <- ifel(landcover == water_id, NA, green)        # cluster-only version, also without water
+parks_v     <- vect(st_transform(parks_poly, st_crs(image)))
+other_green <- mask(green_strict, parks_v, inverse = TRUE)                 
+
+# Zonal statistics: share of each tract's non-park land that is vegetation
+tracts_r <- st_transform(partb_tracts, st_crs(image))
+partb_tracts$other_green_pct <- 100 * exact_extract(other_green, tracts_r, "mean", progress = FALSE)
+```
+
+
+```{r partb-families, message = FALSE, warning = FALSE}
+# Renter families with own children under 18, as a share of all households (B25115).
+# The lines are found by their labels rather than hard-coded numbers, so they can't be miscounted.
+if (!exists("view_vars")) view_vars <- load_variables(2024, "acs5", cache = TRUE)
+
+fam_vars <- view_vars %>%
+  filter(str_detect(name, "^B25115_"),
+         str_detect(label, "Renter occupied"),
+         str_detect(label, regex("with own children[^!]*$", ignore_case = TRUE)))   # the subtotal lines only
+fam_vars[, c("name", "label", "geography")]   # check: renter family lines "with own children", published for tracts
+stopifnot(nrow(fam_vars) > 0, all(fam_vars$geography %in% c("tract", "block group")))
+
+fam <- get_acs(geography = "tract", state = "NY", county = c("005", "047", "061", "081", "085"),
+               variables = c("B25115_001", fam_vars$name), year = 2024, output = "wide")
+fam$renter_kids_pct <- ifelse(fam$B25115_001E >= min_homes,
+                              100 * rowSums(fam[paste0(fam_vars$name, "E")]) / fam$B25115_001E, NA)
+
+partb_tracts <- partb_tracts %>%
+  select(-any_of(c("renter_kids_pct", "renter_kids_pct.x", "renter_kids_pct.y"))) %>%
+  left_join(select(fam, GEOID, renter_kids_pct), by = "GEOID")
+```
+
+```{r partb-families-numbers}
+# Green space by quintile of renter families with children (1 = fewest, 5 = most)
+st_drop_geometry(partb_tracts) %>%
+  filter(!is.na(renter_kids_pct)) %>%
+  mutate(kids_quintile = ntile(renter_kids_pct, 5)) %>%
+  group_by(kids_quintile) %>%
+  summarise(tracts  = n(),
+            pct_min = round(min(renter_kids_pct), 1), pct_max = round(max(renter_kids_pct), 1),
+            median_other_green_pct = round(median(other_green_pct, na.rm = TRUE), 1),
+            median_park_ha         = round(median(park_ha)))
+
+# Rank (Spearman) correlations with both green measures
+sapply(c("other_green_pct", "park_ha"), function(v)
+  round(cor(partb_tracts$renter_kids_pct, partb_tracts[[v]], method = "spearman", use = "complete.obs"), 2))
+
+# How closely this group tracks the overall renter share (near 1 = it adds little new information)
+round(cor(partb_tracts$renter_pct, partb_tracts$renter_kids_pct, method = "spearman", use = "complete.obs"), 2)
+```
+```{r partb-numbers}
+round(as.numeric(st_area(nyc_base)) / 1e6)   # base area in km²: about 780 = land only, about 1,210 = with water
+
+# What each OSM file contributes after removing duplicates, and total park area (km²)
+tibble(layer = c("polygons (dissolved)", "points", "lines"),
+       raw   = c(n_poly_raw, nrow(dots_raw), nrow(lines_raw)),
+       kept  = c(nrow(parks_poly), nrow(parks_dots), nrow(parks_lines)))
+round(sum(as.numeric(st_area(parks_poly))) / 1e6, 1)
+
+# Landsat check: mean NDVI per cluster, and share of park area classed as vegetation vs all land (%)
+round(cluster_ndvi, 3)
+round(100 * c(parks    = exact_extract(green_strict, st_sf(geometry = st_union(st_geometry(st_transform(parks_poly, st_crs(image))))), "mean"),
+              all_land = global(green_strict, "mean", na.rm = TRUE)[1, 1]), 1)
+
+round(100 * c(cluster_only     = global(green_nowater, "mean", na.rm = TRUE)[1, 1],
+              cluster_and_ndvi = global(green_strict, "mean", na.rm = TRUE)[1, 1]), 1)   # % of land classed as vegetation
+# Green space by renter-share quintile (1 = fewest renters, 5 = most)
+st_drop_geometry(partb_tracts) %>%
+  filter(!is.na(renter_pct)) %>%
+  mutate(renter_quintile = ntile(renter_pct, 5)) %>%
+  group_by(renter_quintile) %>%
+  summarise(tracts = n(),
+            renter_min = round(min(renter_pct)), renter_max = round(max(renter_pct)),
+            median_other_green_pct = round(median(other_green_pct, na.rm = TRUE), 1),
+            median_park_ha         = round(median(park_ha)))
+
+# Rank (Spearman) correlations with the renter share
+sapply(c("other_green_pct", "park_ha"), function(v)
+  round(cor(partb_tracts$renter_pct, partb_tracts[[v]], method = "spearman", use = "complete.obs"), 2))
+sum(partb_tracts$park_ha == 0)   # tracts with no park within reach
+```
+
+```{r, trict check }
+# Robustness: renter share against vegetation outside parks, under both vegetation rules
+other_cluster <- mask(green_nowater, parks_v, inverse = TRUE)   # cluster only, no water
+partb_tracts$other_green_cluster <- 100 * exact_extract(other_cluster, tracts_r, "mean", progress = FALSE)
+sapply(c(cluster_only = "other_green_cluster", cluster_and_ndvi = "other_green_pct"), function(v)
+  round(cor(partb_tracts$renter_pct, partb_tracts[[v]], method = "spearman", use = "complete.obs"), 2))
+```
+
+
+```{r partb-figure-1, echo = FALSE, warning = FALSE, fig.width = 11, fig.height = 6.5}
+# FIGURE 1: where renters live, and how both kinds of green space change with each renter measure
+map_theme <- theme_void(base_size = 11) +
+  theme(legend.position  = "bottom",
+        legend.key.width = unit(1.2, "cm"),
+        plot.title       = element_text(face = "bold", size = 12))
+
+renter_breaks <- unique(round(quantile(partb_tracts$renter_pct, c(0.2, 0.4, 0.6, 0.8), na.rm = TRUE)))   # quintiles
+
+map_renters <- ggplot() +
+  dark_base +
+  geom_sf(data = partb_tracts, aes(fill = renter_pct), colour = NA) +
+  geom_sf(data = boroughs, fill = NA, colour = "grey30", linewidth = 0.3) +
+  geom_sf_label(data = borough_labels, aes(label = borough), size = 3) +
+  scale_fill_fermenter(palette = "Oranges", direction = 1, breaks = renter_breaks,
+                       limits = c(0, 100), na.value = NA, name = "Renter households (%)") +
+  guides(fill = guide_coloursteps(show.limits = TRUE)) +
+  labs(title = "A. Share of households renting") +
+  coord_sf(expand = FALSE) +
+  map_theme
+
+# Medians of both green measures by quintile, worked out separately for each renter measure
+profile <- st_drop_geometry(partb_tracts) %>%
+  pivot_longer(c(renter_pct, renter_kids_pct), names_to = "group", values_to = "share") %>%
+  filter(!is.na(share)) %>%
+  group_by(group) %>%
+  mutate(quintile = ntile(share, 5)) %>%
+  group_by(group, quintile) %>%
+  summarise(`Vegetation outside parks (% of non-park land)` = median(other_green_pct, na.rm = TRUE),
+            `Park area within 800 m (ha)`                   = median(park_ha),
+            .groups = "drop") %>%
+  pivot_longer(c(-group, -quintile), names_to = "measure", values_to = "median") %>%
+  mutate(group = recode(group, renter_pct      = "All renter households",
+                               renter_kids_pct = "Renter families with children"))
+
+chart <- ggplot(profile, aes(x = quintile, y = median, colour = group)) +
+  geom_line() +
+  geom_point(size = 2) +
+  facet_wrap(~ measure, ncol = 1, scales = "free_y") +
+  scale_colour_manual(values = c("All renter households"         = "#E66101",
+                                 "Renter families with children" = "#5E3C99"), name = NULL) +
+  scale_x_continuous(breaks = 1:5, labels = c("1\nlowest\nshare", "2", "3", "4", "5\nhighest\nshare")) +
+  labs(title = "B. Green space by quintile (medians)", x = NULL, y = NULL) +
+  theme_minimal(base_size = 11) +
+  theme(plot.title = element_text(face = "bold", size = 12), legend.position = "bottom")
+
+map_renters + chart + plot_layout(ncol = 2, widths = c(1.3, 1)) +
+  plot_annotation(
+    caption = paste0(
+      "Blank tracts: fewer than ", min_homes, " occupied homes. Quintiles are worked out separately for each line.",
+      "Renter families with children: renter-occupied family\nhouseholds with own children under 18, as a share of all households. ",
+      "Parks: OSM polygons within ", access_dist, " m of each tract's interior point.\n",
+      "Vegetation: k-means cluster from Landsat 8 (27 April 2026), vegetation cluster with NDVI ≥ 0.3, excluding water. ",
+      "Data: U.S. Census Bureau, ACS 2020-2024 (B25003, B25115); OpenStreetMap contributors; U.S. Geological Survey.\n",
+      "Basemap: ", tile_credit),
+    theme = theme(plot.caption = element_text(colour = "grey35", hjust = 0)))
+``` 
+
+```{r partb-figure-2, echo = FALSE, warning = FALSE, fig.width = 11, fig.height = 6.5}
+# FIGURE 2: public and other green space, from the two sources
+map_osm <- ggplot() + dark_base +
+  geom_sf(data = nyc_base, fill = "grey95", colour = NA, alpha = 0.01) +
+  geom_sf(data = parks_poly, fill = "#1B7830", colour = NA) +
+  geom_sf(data = parks_lines, colour = "#1B7830", linewidth = 0.4) +
+  geom_sf(data = parks_dots, colour = "#1B7830", size = 0.7) +
+  geom_sf(data = boroughs, fill = NA, colour = "grey90", linewidth = 0.3) +
+  geom_sf_text(data = borough_labels, aes(label = borough),
+               colour = "white", size = 3.5, fontface = "bold")  +
+  labs(title = "A. Parks and gardens in OpenStreetMap") +
+  map_theme
+
+# Vegetation inside parks (1) and outside parks (2); re-projected for display only
+veg_split   <- ifel(green_strict == 1, ifel(is.na(other_green), 1, 2), NA)
+veg_display <- project(veg_split, paste0("EPSG:", crs_nyc), method = "near", res = 30)   # exact 30 m grid
+veg_df      <- as.data.frame(veg_display, xy = TRUE, na.rm = FALSE)   # keep the full grid so pixels line up
+names(veg_df)[3] <- "class"
+veg_df$class <- factor(veg_df$class, levels = 1:2, labels = c("Inside parks", "Outside parks"))
+
+map_veg <- ggplot() + dark_base +
+  geom_sf(data = nyc_base, fill = "grey95", colour = NA, alpha = 0.01) +
+  geom_raster(data = veg_df, aes(x = x, y = y, fill = class)) +
+  geom_sf(data = boroughs, fill = NA, colour = "grey90", linewidth = 0.3) +
+  geom_sf_text(data = borough_labels, aes(label = borough),
+               colour = "white", size = 3.5, fontface = "bold") +
+  scale_fill_manual(values = c("Inside parks" = "#1B7830", "Outside parks" = "#A6DBA0"),
+                    na.value = NA, na.translate = FALSE, name = "Vegetation") +
+  labs(title = "B. Vegetation classified from Landsat") +
+  map_theme
+
+map_osm + map_veg + plot_layout(ncol = 2) +
+  plot_annotation(caption = paste0(
+    "A: parks mapped as areas (overlaps dissolved); lines and dots are parks mapped only that way. ",
+    "B: pixels in the k-means vegetation (NDVI ≥ 0.3 rule with water excluded) cluster,\nsplit by whether they fall inside an OSM park. ",
+    "Data: OpenStreetMap contributors; U.S. Geological Survey, Landsat 8 Collection 2 Level-2 (27 April 2026).", tile_credit)) 
+    theme = theme(plot.caption = element_text(colour = "grey35", hjust = 0))
+```
+```{r final check}
+print(profile, n = Inf)   # the exact medians behind the chart
+
+check <- st_drop_geometry(partb_tracts) %>%
+  mutate(borough  = c("005" = "Bronx", "047" = "Brooklyn", "061" = "Manhattan",
+                      "081" = "Queens", "085" = "Staten Island")[substr(GEOID, 3, 5)],
+         renter_q = ntile(renter_pct, 5),
+         kids_q   = ntile(renter_kids_pct, 5))
+table(check$renter_q, check$borough)   # tracts per borough, by renter-share quintile
+table(check$kids_q,   check$borough)   # the same, by renter-families quintile
+```
+```{r, another check}
+profile %>%
+  mutate(median = round(median, 1)) %>%
+  pivot_wider(names_from = quintile, values_from = median)
+```
+
+#candidate code: 87136
+
+
+
+
+
+
+
