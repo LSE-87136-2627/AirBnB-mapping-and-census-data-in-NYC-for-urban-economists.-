@@ -72,7 +72,7 @@ The first step to start working with Tidycensus is to request a Census API key.
 
 ## Path to data folder
 ```{r path, include = FALSE}
-path_to_folder <- "C:/Users/xxxxx/OneDrive - London School of Economics/87136_GY476/GY476 - GIS Data"
+path_to_folder <- "xxxxx"
 ```
 #Part A:
 
